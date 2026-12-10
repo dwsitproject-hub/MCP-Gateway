@@ -17,7 +17,7 @@ Both upstreams are on **production** as of 14–16 Sep 2026.
 
 ## 1. What it exposes
 
-**31 tools.** Every one read-only toward its upstream except one: `dwshub_set_sentinel_model`
+**39 tools** with every upstream configured. Every one read-only toward its upstream except one: `dwshub_set_sentinel_model`
 changes a single DWS Hub setting, behind its own key and admin-only. The four knowledge
 tools that write touch only the gateway's own Postgres.
 
@@ -25,12 +25,47 @@ tools that write touch only the gateway's own Postgres.
 |---|---|
 | **KLIP** (15) | `klip_search_contracts` `klip_get_contract` `klip_outstanding` `klip_outstanding_breakdown` `klip_top_contracts` `klip_shipment_status` `klip_shipping_performance` `klip_performance_summary` `klip_price_summary` `klip_oil_loss` `klip_trucking_ops` `klip_quality_surveys` `klip_payment_status` `klip_sap_import_status` `klip_reference` |
 | **JPS** (6) | `jetty_live_board` `jetty_at_berth` `jetty_voyage_history` `jetty_berth_productivity` `jetty_tank_farm` `jetty_vessel_crosscheck` |
+| **PCT** (8) | `pct_overview` `pct_open_items` `pct_pending_approvals` `pct_search_lines` `pct_po_status` `pct_vendor_performance` `pct_upcoming_deliveries` `pct_reference` |
 | **DWS Hub** (5 + 1 write, admins only) | `dwshub_app_health` `dwshub_sentinel_findings` `dwshub_sentinel_detail` `dwshub_bug_reports` `dwshub_error_trends`, and `dwshub_set_sentinel_model` (the one write) |
 | **Gateway-local** (4) | `klip_knowledge_search` `klip_knowledge_save` `klip_knowledge_feedback` `klip_report_gap` |
 
 The JPS family is **empty when JPS is unconfigured**. Advertising a tool that always
 fails is worse than not advertising it: a model that can see it will reach for it, and
 "no JPS connection" arrives as a tool error rather than as an honest absence.
+
+### Procurement Control Tower (PCT) — added 10 Dec 2026
+
+The `pct_*` family reads PCT's SAP purchasing data — PRs, POs, approvals, open items and aging, delivery
+dates, vendor on-time delivery — for every pilot user and for Milo's Bridge agent. Empty when `PCT_*` is
+unset, like JPS.
+
+| Tool | PCT endpoint (GET) |
+|---|---|
+| `pct_overview` | `/api/v1/dataset/current` + `/api/v1/kpi?ids=…` (16 Executive Summary KPIs) |
+| `pct_open_items` | `/api/v1/openitems/summary` (stages, aging bands, money, `prFollowup` / `prBlanket`) |
+| `pct_pending_approvals` | `/api/v1/openitems/summary` (complete totals) + `/api/v1/detail?status=Unapproved PR` / `PO-Not Approved` sorted `ageDays desc` (oldest-first list) |
+| `pct_search_lines` | `/api/v1/detail` (q, status and filters; ≤ 50 rows, PCT's `totalCount`, `truncated`) |
+| `pct_po_status` | `/api/v1/detail?q=<no>&includeDeleted=true`, then an EXACT number match (PCT's `q` is a substring) |
+| `pct_vendor_performance` | `/api/v1/entity/vendors?q=` → `/api/v1/entity/vendor/:code` (Vendor 360), or `/api/v1/entity/vendor-otd` |
+| `pct_upcoming_deliveries` | `/api/v1/detail?status=PO-No GR,Partially Delivered&sort=poDeliveryDate&dir=desc`, walked to today |
+| `pct_reference` | static vocabulary + `/api/v1/filters` |
+
+- **Read-only by allowlist, not by method.** PCT has GETs with side effects (xlsx exports and the HTML
+  snapshot write audit rows; `/coupa/sourcing/event/:id` calls Coupa live and stores the answer) and a
+  viewer-level write (`POST /pr/:prNo/followup`, which can e-mail requesters). So `adapters/pct/client.ts`
+  permits a GET only on a route **declared** in `adapters/pct/routes.ts`, matched segment by segment, and
+  one POST: `/auth/local/login`. `pctGuard.spec.ts` pins it.
+- **Session.** Email + password login at `/auth/local/login` (outside `/api/v1`); the credential is the
+  opaque `pct_sid` cookie (or `__Host-pct_sid`). In memory only, renewed before PCT's 60-min idle / 12-h
+  absolute limits, one re-login on 401, degraded after a second. Logins are collapsed and never retried:
+  PCT allows 10 per minute per IP and locks the account after 5 failures.
+- **Service account.** Created by a PCT admin: role **analyst** (a viewer cannot read Detail, Open Items or
+  Vendor 360), data scope `*,*,*`, a job role / department with the **vendors** page grant, and
+  `must_change_password` cleared by signing in once and changing it. The password goes into the gateway
+  vault **out-of-band**. The **PCT backend host's security group must allow the gateway host** on PCT's port.
+  Then `cli.js pct:verify`.
+- **As of the dataset, never today.** PCT is a nightly SAP snapshot; every result carries `dataset_as_of`
+  and ages are to that date. A null PCT figure is unknown, never zero.
 
 ### DWS Hub production support — admins only
 
@@ -97,8 +132,10 @@ src/
                errors, knowledge, gaps
   adapters/klip/   routes · fields · client(guard) · session · paginate · normalize
   adapters/jetty/  routes · client(GET-only) · session(cookie login)
+  adapters/pct/    routes(allowlist) · client(declared GETs + login) · session(cookie login)
   tools/klip/      15 read-only tools + shared parameter plumbing
   tools/jetty/     6 read-only tools
+  tools/pct/       8 read-only tools
   tools/knowledge/ 4 gateway-local tools (memory + gap log)
   mcp/         server, envelope, runner
   auth/        keys, hub(OIDC RP), users, clients, tokens, provider,
@@ -106,9 +143,9 @@ src/
   http/        app, consent(Hub + break-glass), admin(pilot UI), health,
                origin, clientIp
 migrations/    001 schema · 002 Hub OIDC · 003 knowledge · 004-008,010 curated
-               knowledge · 009 admin flag · 011 capability gaps
+               knowledge · 009 admin flag · 011 capability gaps · 012 PCT gaps + knowledge
 deploy/        nginx config, backup sidecar
-test/          44 suites, 494 tests, with mock KLIP, mock JPS, mock Hub and mock DWS Hub API
+test/          47 suites, 538 tests, with mock KLIP, mock JPS, mock PCT, mock Hub and mock DWS Hub API
 ```
 
 Layering rule (T-3): `tools → adapters → core`. Nothing imports `http/` except the
@@ -121,6 +158,7 @@ entrypoint and the consent router. All KLIP normalization lives in
 |---|---|
 | KLIP | `adapters/klip/client.ts` method guard: GET only, plus the single login POST. Exhaustive path/method table in `guard.spec.ts`. |
 | JPS | `adapters/jetty/client.ts`, same shape. `JettyRoute` has **no `method` field and no way to express one** — a mutation is not something the layer refuses at runtime, it is something it cannot describe. |
+| PCT | `adapters/pct/client.ts`: GET only on a route **declared** in `adapters/pct/routes.ts`, plus the single login POST. Stricter than JPS because PCT has GETs with side effects and a viewer-level write. |
 | DWS Hub (read) | `adapters/dwshub/client.ts`, same shape: GET only, no method field, with a `hubsvc_` key the Hub accepts on its read routes only. |
 | DWS Hub (the one write) | `adapters/dwshub/control.ts`: one fixed URL, one PUT, its own `hubctl_` key; the Hub accepts only its own model list and audits each change. Absent unless `DWSHUB_CONTROL_KEY` is set. Its results say so: the envelope names the control key and drops "read-only". |
 | Credentials | KLIP: a read-only service account. JPS **production**: a view-only role, created 16 Sep before the connector was pointed at it. JPS staging still holds Full Access, so there the client guard is the only layer. |
@@ -358,7 +396,7 @@ npx tsx src/index.ts
 ## 11. Tests
 
 ```bash
-npm test     # 44 suites, 494 tests
+npm test     # 47 suites, 538 tests
 ```
 
 Highlights rather than an inventory — the full list is the directory:
@@ -366,7 +404,8 @@ Highlights rather than an inventory — the full list is the directory:
 | Suite | Covers |
 |---|---|
 | `normalize.spec.ts` | Incoterm × status × null matrix, kg→MT, rounding order, negative outstanding, WIB |
-| `guard.spec.ts` / `jettyGuard.spec.ts` | Exhaustive method/path tables: **no non-GET reaches either upstream** |
+| `guard.spec.ts` / `jettyGuard.spec.ts` / `pctGuard.spec.ts` | Exhaustive method/path tables: **no non-GET reaches any upstream**; PCT GETs only on declared routes |
+| `pctTools.spec.ts` / `pctBoot.spec.ts` | All 8 PCT tools against mock PCT (email login, cookie session, 400 on unknown `/detail` params, null never zero); PCT optional at boot |
 | `fieldCoverage.spec.ts` | Every mapped field reaches a tool, or is allowlisted with a reason |
 | `integration.spec.ts` | All KLIP tools against mock KLIP, including the prompt-injection drill |
 | `hub*.spec.ts` (6 suites) | DWS Hub modelled exactly, plus forged/expired/foreign-key/wrong-audience tokens and the nonce cases |
@@ -409,6 +448,7 @@ docker compose exec -T gateway node dist/cli.js user:grant-admin someone@energi-
 docker compose exec -T gateway node dist/cli.js audit:summary --days 7
 docker compose exec -T gateway node dist/cli.js routes:verify-fields   # KLIP
 docker compose exec -T gateway node dist/cli.js jetty:verify           # JPS
+docker compose exec -T gateway node dist/cli.js pct:verify             # PCT
 ```
 
 Use `docker compose run --rm gateway …` instead when the container is crash-looping and
@@ -434,6 +474,9 @@ docker compose stop gateway
   source rather than by round trip.**
 - **JPS staging still runs on `JPS Full Access`** — production is view-only, staging is
   not, so there the GET-only client is the only layer.
+- **PCT routes are read from source, not probed.** Run `pct:verify` against PCT staging, then production,
+  before pilot users rely on `pct_*`. `prFollowup` / `prBlanket` exist only on PCT builds from 11 Dec 2026;
+  older builds answer without them and `pct_open_items` says so.
 - **Off-host backup sync and a tested restore** — the sidecar writes locally only.
 - **Corporate egress CIDRs** in `deploy/nginx/mcp.conf`, then enable the guard on
   `/admin` (a better home for it than `/authorize`, which must work wherever a pilot

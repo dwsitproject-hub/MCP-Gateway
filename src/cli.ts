@@ -29,6 +29,7 @@
  *   routes:verify                  probe KLIP and report the Appendix A gaps
  *   routes:verify-fields           check every MAPPED field against a live row
  *   jetty:verify                   the same probe for the Jetty Planning System
+ *   pct:verify                     sign in to PCT and probe every declared pct route
  */
 import { createInterface } from 'node:readline';
 import { Writable } from 'node:stream';
@@ -45,6 +46,9 @@ import { routes, verificationGaps, type RouteContract } from './adapters/klip/ro
 import { jettyRoutes, type JettyRoute } from './adapters/jetty/routes.js';
 import { jettyGet } from './adapters/jetty/session.js';
 import { jettyConfigured } from './adapters/jetty/client.js';
+import { pctConfigured } from './adapters/pct/client.js';
+import { pctGet } from './adapters/pct/session.js';
+import { pctRoutes } from './adapters/pct/routes.js';
 import { fields } from './adapters/klip/fields.js';
 import { authorizedGet } from './adapters/klip/session.js';
 import { extractRows, TOTAL_PAGES_ALTERNATES } from './adapters/klip/paginate.js';
@@ -958,6 +962,53 @@ async function cmdJettyVerify(): Promise<void> {
   out('production. Unlike KLIP there is no boot gate on it, so nothing else will remind you.');
 }
 
+/**
+ * Probe the Procurement Control Tower: sign in as the service account and GET each
+ * declared route once, reporting status, time and top-level keys.
+ *
+ * The PCT route map was READ FROM SOURCE, not probed (10 Dec 2026). Run this against
+ * staging before pointing anyone at the pct_* tools, and against production after the
+ * service account exists there. A 403 names the missing grant (role analyst, scope
+ * *,*,*, the "vendors" page, or a password change still pending).
+ */
+async function cmdPctVerify(): Promise<void> {
+  if (!pctConfigured()) {
+    out('PCT is not configured: set PCT_BASE_URL, PCT_SVC_USER and PCT_SVC_PASS.');
+    return;
+  }
+  out(`Probing ${cfg.PCT_BASE_URL ?? ''} (PCT_ENV=${cfg.PCT_ENV ?? `unset, falling back to ${cfg.KLIP_ENV}`})\n`);
+  let vendorCode: string | undefined;
+  let failures = 0;
+  for (const [name, route] of Object.entries(pctRoutes)) {
+    let path: string = route.path;
+    const params: Record<string, string | number | undefined> = {};
+    if (name === 'vendor') {
+      if (vendorCode === undefined) {
+        out(`  SKIP ${name.padEnd(17)} no vendor code from /entity/vendors to open`);
+        continue;
+      }
+      path = path.replace(':code', vendorCode);
+    }
+    if (name === 'detail' || name === 'vendors' || name === 'vendorOtd') params.limit = 1;
+    if (name === 'kpi') params.ids = 'total_po_amount';
+    const started = Date.now();
+    try {
+      const body = await pctGet<Record<string, unknown>>(path, params);
+      if (name === 'vendors') {
+        const rows = (body.rows ?? []) as Array<{ vendorCode?: string }>;
+        vendorCode = rows[0]?.vendorCode;
+      }
+      const keys = body !== null && typeof body === 'object' ? Object.keys(body).slice(0, 12).join(', ') : typeof body;
+      out(`  OK   ${name.padEnd(17)} ${String(Date.now() - started).padStart(5)} ms  {${keys}}`);
+    } catch (err) {
+      failures += 1;
+      out(`  FAIL ${name.padEnd(17)} ${(err as Error).message}`);
+    }
+  }
+  out('');
+  out(failures === 0 ? 'Every declared PCT route answered.' : `${failures} route(s) failed - see above.`);
+}
+
 // ---------------------------------------------------------------------------
 // dispatch
 // ---------------------------------------------------------------------------
@@ -981,6 +1032,7 @@ const COMMANDS: Record<string, (args: string[]) => Promise<void>> = {
   'audit:summary': cmdAuditSummary,
   'routes:verify': async () => cmdRoutesVerify(),
   'jetty:verify': async () => cmdJettyVerify(),
+  'pct:verify': async () => cmdPctVerify(),
   'routes:verify-fields': async () => cmdRoutesVerifyFields(),
   'hub:check': async () => cmdHubCheck(),
   migrate: async () => {

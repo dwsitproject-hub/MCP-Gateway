@@ -11,7 +11,7 @@ import { query, queryOne } from './db.js';
 import { logger } from './logger.js';
 
 export type GapReason = 'reported' | 'unavailable' | 'no_knowledge';
-export type GapSystem = 'klip' | 'jetty' | 'gateway' | 'unknown';
+export type GapSystem = 'klip' | 'jetty' | 'pct' | 'gateway' | 'unknown';
 
 export interface GapInput {
   /** Free-text topic; normalised into the grouping slug. */

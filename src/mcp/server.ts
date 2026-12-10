@@ -22,6 +22,7 @@ import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { klipTools } from './../tools/klip/index.js';
 import { knowledgeTools } from './../tools/knowledge/index.js';
 import { jettyTools } from './../tools/jetty/index.js';
+import { pctTools } from './../tools/pct/index.js';
 import { dwshubControlTools, dwshubTools } from './../tools/dwshub/index.js';
 import { findByEmail } from './../auth/users.js';
 import type { InputShape, ToolDefinition } from './../tools/klip/types.js';
@@ -118,6 +119,8 @@ export function createServer(identity: RequestIdentity, knowledgeInstructions = 
   // reach its upstream is not advertised, so its absence reads as absence rather than
   // as a broken tool.
   for (const def of jettyTools) register(server, def as ToolDefinition<InputShape>, identity);
+  // Empty unless PCT_* is configured - see tools/pct/index.ts.
+  for (const def of pctTools) register(server, def as ToolDefinition<InputShape>, identity);
   // DWS Hub production-support data is admin-only in the Hub, so only gateway admins see
   // these tools at all. The runner refuses them for anyone else as well.
   for (const def of [...dwshubTools, ...dwshubControlTools]) {
@@ -130,6 +133,18 @@ export const DWSHUB_INSTRUCTIONS =
   ' The dwshub_* tools read production support from the DWS Hub: what its Sentinel agent found in bug reports ' +
   'and JavaScript errors from the applications on the Hub SDK, and its health reports. Start with dwshub_app_health. ' +
   'They are read-only and never start a new Sentinel analysis.';
+
+/**
+ * Added only when PCT is configured. Procurement is a third vocabulary beside KLIP's
+ * "contract / supplier" and JPS's "vessel", and "PO" and "supplier" appear in KLIP too, so
+ * the routing discriminator is stated where every client reads it.
+ */
+export const PCT_INSTRUCTIONS =
+  ' The pct_* tools read the Procurement Control Tower (PCT): SAP purchase requisitions and purchase orders - ' +
+  'approvals, open items and aging, delivery dates, vendor on-time delivery. PR, PO line, requisition, approval, ' +
+  'goods receipt, open items and vendor OTD questions go to pct_*; KLIP contracts and outstanding are a different ' +
+  'system with no join key. Start with pct_overview for the dataset as-of date: PCT is a nightly snapshot and every ' +
+  'age is measured to that date. A null PCT figure is unknown, never zero.';
 
 /** Added only when the control tool is configured, so the line above stays true otherwise. */
 export const DWSHUB_CONTROL_INSTRUCTIONS =
@@ -171,7 +186,8 @@ export async function handleMcpRequest(
     identity.isAdmin === true && dwshubTools.length > 0
       ? DWSHUB_INSTRUCTIONS + (dwshubControlTools.length > 0 ? DWSHUB_CONTROL_INSTRUCTIONS : '')
       : '';
-  const server = createServer(identity, hubNote + knowledgeInstructions);
+  const pctNote = pctTools.length > 0 ? PCT_INSTRUCTIONS : '';
+  const server = createServer(identity, pctNote + hubNote + knowledgeInstructions);
   // Omitting sessionIdGenerator IS stateless mode per the SDK: "If not provided,
   // session management is disabled". Passing an explicit `undefined` is rejected
   // under exactOptionalPropertyTypes, which TSD Section 2 requires.

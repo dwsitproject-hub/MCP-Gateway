@@ -120,6 +120,27 @@ const Env = z.object({
   DWSHUB_CONTROL_KEY: z.string().min(20).optional(),
   DWSHUB_CONTROL_URL: z.string().url().optional(),
 
+  /**
+   * Procurement Control Tower (PCT). ALL OPTIONAL, like JPS: unset means the pct_* family
+   * is not advertised and the gateway boots exactly as before.
+   *
+   * PCT_BASE_URL is the ORIGIN the PCT backend serves both /auth and /api/v1 from, e.g.
+   * http://<pct-backend-host>:<port> - NOT .../api/v1. The login lives at /auth/local/login,
+   * outside the API mount, which is why the base is the origin.
+   *
+   * PCT_SVC_USER is the service account's EMAIL: PCT's login handler takes `email`.
+   * The account needs role analyst (viewer cannot read /detail, Open Items or Vendor 360),
+   * a *,*,* data scope, and must_change_password cleared - see README.
+   */
+  PCT_ENV: z.enum(['staging', 'production']).optional(),
+  PCT_BASE_URL: z.string().url().optional(),
+  PCT_SVC_USER: z.string().email().optional(),
+  PCT_SVC_PASS: z.string().min(16).optional(),
+  PCT_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
+  PCT_FETCH_CONCURRENCY: z.coerce.number().int().positive().default(4),
+  /** PCT's SESSION_COOKIE_NAME. `__Host-<name>` is accepted too (PCT adds it when Secure). */
+  PCT_SESSION_COOKIE: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/).default('pct_sid'),
+
   OAUTH_SIGNING_KEY_PATH: z.string().min(1),
   ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(3600),
   REFRESH_TOKEN_TTL_SECONDS: z.coerce.number().int().positive().default(60 * 60 * 24 * 30),
@@ -284,7 +305,7 @@ const SECRET_KEYS = ['KLIP_SVC_PASS', 'DATABASE_URL'] as const;
  * production gateway from starting, before it even reached the Hub TLS check. An
  * integration nobody has configured must not be able to take the gateway down.
  */
-const OPTIONAL_SECRET_KEYS = ['JETTY_SVC_PASS', 'DWSHUB_SERVICE_KEY', 'DWSHUB_CONTROL_KEY'] as const;
+const OPTIONAL_SECRET_KEYS = ['JETTY_SVC_PASS', 'DWSHUB_SERVICE_KEY', 'DWSHUB_CONTROL_KEY', 'PCT_SVC_PASS'] as const;
 
 function assertNoPlaceholderSecrets(cfg: z.infer<typeof Env>): void {
   if (cfg.NODE_ENV !== 'production') return;
@@ -310,6 +331,24 @@ function assertNoPlaceholderSecrets(cfg: z.infer<typeof Env>): void {
     console.error(`FATAL: refusing to boot in production:\n  - ${problems.join('\n  - ')}`);
     process.exit(1);
   }
+}
+
+/**
+ * PCT over plaintext http: WARNED, not refused.
+ *
+ * Unlike the Hub, PCT production itself is served over http today (it runs as
+ * NODE_ENV=staging until it has TLS), so refusing would make the integration impossible
+ * rather than safer. The service password and session cookie still cross the VPC in the
+ * clear, which is said on every boot so it is a recorded decision, not an accident.
+ */
+function warnPctPlaintext(cfg: z.infer<typeof Env>): void {
+  if (cfg.PCT_BASE_URL === undefined) return;
+  const parsed = new URL(cfg.PCT_BASE_URL);
+  if (parsed.protocol !== 'http:' || ['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)) return;
+  console.warn(
+    `WARNING: PCT_BASE_URL is plaintext http (${parsed.origin}); the PCT service-account password and ` +
+      'session cookie cross the network in the clear. Keep the path VPC-internal and move to https when PCT has TLS.',
+  );
 }
 
 /**
@@ -495,6 +534,7 @@ function load(): Config {
   assertDatabaseTls(cfg);
   assertHubTls(cfg);
   assertDwsHubTls(cfg);
+  warnPctPlaintext(cfg);
   assertEnvironmentCoherence(cfg);
 
   const publicUrl = cfg.PUBLIC_URL.replace(/\/+$/, '');

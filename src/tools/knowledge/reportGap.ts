@@ -28,7 +28,7 @@ const inputShape = {
     .optional()
     .describe('The question as the user actually asked it. Stored so the gap is actionable; cleared when the gap is resolved and after 90 days.'),
   system: z
-    .enum(['klip', 'jetty', 'gateway', 'unknown'])
+    .enum(['klip', 'jetty', 'pct', 'gateway', 'unknown'])
     .default('unknown')
     .describe('Which upstream the answer would have come from, if it can be told.'),
 };
@@ -39,7 +39,7 @@ export const reportGap: ToolDefinition<typeof inputShape> = {
   description:
     'Record a question this connector could not answer, so the gateway team can see what is most often ' +
     'missing. CALL THIS whenever you have to tell someone the connector cannot reach something - no tool ' +
-    'covers it, a tool returned capability-unavailable, or the data is visible in KLIP or JPS but no tool ' +
+    'covers it, a tool returned capability-unavailable, or the data is visible in KLIP, JPS or PCT but no tool ' +
     'surfaces it. ' +
     'Call it IN ADDITION to telling the user plainly that you cannot answer and pointing them at the ' +
     'source application, never instead of that. ' +

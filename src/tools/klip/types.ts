@@ -47,7 +47,7 @@ export interface ToolOutcome {
    * behind one connector, this field is the only thing telling a reader which system
    * produced the number in front of them.
    */
-  system?: 'klip' | 'jetty' | 'dwshub' | undefined;
+  system?: 'klip' | 'jetty' | 'dwshub' | 'pct' | undefined;
   /**
    * Longest free-text value the envelope keeps (default 300). Raised only where the long
    * text IS the answer - a Sentinel root cause is useless cut at 300 characters.

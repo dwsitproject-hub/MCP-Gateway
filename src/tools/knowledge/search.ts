@@ -21,7 +21,7 @@ const inputShape = {
     .string()
     .max(knowledge.LIMITS.topic)
     .optional()
-    .describe('Optional topic filter, e.g. contracts, shipments, outstanding, sap, general.'),
+    .describe('Optional topic filter, e.g. contracts, shipments, outstanding, sap, jetty-berths, pct-open-items, general.'),
   include_deprecated: z
     .boolean()
     .optional()
